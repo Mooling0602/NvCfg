@@ -1,5 +1,9 @@
 local M = {}
 M.base46 = {
+  -- Static theme pair. No external theming daemon (e.g. DankMaterialShell)
+  -- is required; these names refer to base46's bundled themes.
+  theme = "catppuccin",
+  theme_toggle = { "catppuccin", "catppuccin-latte" },
   transparency = true,
   hl_override = {
     -- Solid background for file tree (transparency looks dark)

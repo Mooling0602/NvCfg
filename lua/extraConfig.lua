@@ -1,31 +1,40 @@
-local function dms_debug()
+-- NvChad extra configuration.
+--
+-- History: this file used to bootstrap the DankMaterialShell (DMS) matugen theme,
+-- which required the `dms` binary on PATH and ~/.config/DankMaterialShell/settings.json.
+-- The theme now comes from chadrc.lua (`M.base46.theme`), so Neovim works on any
+-- desktop environment with no DMS installed.
+
+local function theme_debug()
   local base46 = require("base46")
-  local mode = vim.fn.system({ "dms", "ipc", "call", "theme", "getMode" }):gsub("%s+", "")
-  local dms_ok = vim.fn.filereadable(vim.fn.stdpath("config") .. "/colors/dms.lua") == 1
   local hl = vim.api.nvim_get_hl(0, { name = "Normal" })
-  vim.print("--- DMS debug ---")
-  vim.print("DMS mode:     " .. mode)
-  vim.print("vim.o.bg:     " .. vim.o.background)
-  vim.print("colors_name:  " .. (vim.g.colors_name or "nil"))
-  vim.print("transparency: " .. tostring(base46.opts.transparency))
-  vim.print("dms.lua:      " .. (dms_ok and "found" or "missing"))
-  vim.print("Normal.bg:    " .. tostring(hl.bg))
-  vim.print("---")
+  vim.print("--- theme debug ---")
+  vim.print("colors_name:      " .. (vim.g.colors_name or "nil"))
+  vim.print("current_theme:    " .. tostring(base46.current_theme))
+  vim.print("vim.o.background: " .. vim.o.background)
+  vim.print("transparency:     " .. tostring(base46.opts.transparency))
+  vim.print("Normal.bg:        " .. tostring(hl.bg))
+  vim.print("-------------------")
 end
-vim.api.nvim_create_user_command("DmsDebug", dms_debug, {})
+vim.api.nvim_create_user_command("ThemeDebug", theme_debug, {})
+
+--- base_30 palette of the theme currently loaded by base46
+local function current_palette()
+  local base46 = require("base46")
+  local theme = base46.current_theme and base46.theme_tables[base46.current_theme]
+  return theme and theme.base_30 or nil
+end
 
 -- Pre-create backdrop highlight so it's ready before theme loads
-vim.api.nvim_set_hl(0, "DmsFloatBackdrop", { bg = "#000000", default = true })
+vim.api.nvim_set_hl(0, "FloatBackdrop", { bg = "#000000", default = true })
 
 local function fix_popup_colors()
-  local base46 = require("base46")
-  local theme = base46.theme_tables["dms"]
-  if not theme then return end
-  local c = theme.base_30
+  local c = current_palette()
+  if not c then return end
   local popup_bg = c.black
   local border_fg = c.line
 
-  vim.api.nvim_set_hl(0, "DmsFloatBackdrop", { bg = "#000000" })
+  vim.api.nvim_set_hl(0, "FloatBackdrop", { bg = "#000000" })
   vim.api.nvim_set_hl(0, "LazyBackdrop", { bg = "#000000" })
   vim.api.nvim_set_hl(0, "MasonBackdrop", { bg = "#000000" })
 
@@ -108,7 +117,7 @@ local function open_backdrop(zindex)
   })
   vim.bo[backdrop_buf].bufhidden = "wipe"
   vim.bo[backdrop_buf].buftype = "nofile"
-  vim.bo[backdrop_buf].filetype = "dms_float_backdrop"
+  vim.bo[backdrop_buf].filetype = "nv_float_backdrop"
   vim.wo[backdrop_win].winhighlight = "Normal:LazyBackdrop"
   vim.wo[backdrop_win].winblend = 60
 end
@@ -125,10 +134,8 @@ local function refresh_backdrop()
 end
 
 local function fix_tabline_colors()
-  local base46 = require("base46")
-  local theme = base46.theme_tables["dms"]
-  if not theme then return end
-  local c = theme.base_30
+  local c = current_palette()
+  if not c then return end
 
   -- NvChad tabufline uses "Tb" prefix: TbFill, TbBufOn, TbBufOff, etc.
   vim.api.nvim_set_hl(0, "TbFill",              { bg = c.black2 })
@@ -146,7 +153,7 @@ local function fix_tabline_colors()
 end
 
 -- Write base46 integration highlights to cache file so lazy-loaded
--- plugins (tabufline, nvimtree, treesitter, etc.) pick up DMS colors.
+-- plugins (tabufline, nvimtree, treesitter, etc.) pick up current theme colors.
 local function regenerate_cache(name)
   local base46 = require("base46")
   local ok, highlights = pcall(base46.get_integration, name)
@@ -171,32 +178,84 @@ local function regenerate_cache(name)
   if f then f:write(table.concat(cache, "\n")) f:close() end
 end
 
-local function load_dms_theme()
+local function regenerate_all_caches()
+  local base46 = require("base46")
+  for name, _ in pairs(base46.opts.integrations) do
+    regenerate_cache(name)
+  end
+end
+
+--- Load a theme by name. base46's bundled themes go through `base46.load`,
+--- anything else (e.g. a user-supplied colors/<name>.lua) through `:colorscheme`.
+---@return boolean success
+local function apply_theme(name)
+  local base46 = require("base46")
+  if base46.get_builtin_theme(name) then
+    base46.load(name)
+    return true
+  end
+  return (pcall(vim.cmd.colorscheme, name))
+end
+
+--- Re-apply everything that derives from the palette after a theme change.
+--- `base46.load` only sets `vim.g.colors_name`, it does not fire ColorScheme,
+--- so these cannot rely on the autocmd below.
+local function on_theme_applied()
+  regenerate_all_caches()
+  fix_tabline_colors()
+  fix_popup_colors()
+  refresh_backdrop()
+end
+
+local function load_theme()
   local base46 = require("base46")
 
+  -- chadrc.lua is merged into nvconfig, so this picks up M.base46.theme,
+  -- theme_toggle, transparency and hl_override from there.
   local nvcfg_ok, nvcfg = pcall(require, "nvconfig")
   if nvcfg_ok and nvcfg.base46 then
     base46.setup(nvcfg.base46)
   end
 
-  -- Provide toggle_theme that NvChad's TbToggle_theme button expects
+  local theme = base46.opts.theme or "onedark"
+  if not apply_theme(theme) then
+    vim.notify(
+      "base46 theme '" .. theme .. "' not available, falling back to onedark",
+      vim.log.levels.WARN,
+      { title = "theme" }
+    )
+    theme = "onedark"
+    apply_theme(theme)
+  end
+  base46.opts.theme = theme
+
+  -- NvChad's tabufline expects base46.toggle_theme, which this base46 build
+  -- does not ship. Toggle purely in memory so that no file in the config
+  -- directory gets rewritten (the config is managed declaratively).
   base46.toggle_theme = function()
-    vim.cmd.colorscheme "dms"
+    local toggles = base46.opts.theme_toggle
+    if type(toggles) ~= "table" or #toggles < 2 then
+      vim.notify(
+        "Set base46.theme_toggle in chadrc.lua to enable theme toggling",
+        vim.log.levels.WARN,
+        { title = "theme" }
+      )
+      return
+    end
+    local next_theme = (base46.current_theme == toggles[1]) and toggles[2] or toggles[1]
+    if not apply_theme(next_theme) then
+      vim.notify("base46 theme '" .. next_theme .. "' not available", vim.log.levels.ERROR, { title = "theme" })
+      return
+    end
+    base46.opts.theme = next_theme
+    on_theme_applied()
   end
 
-  pcall(vim.cmd.colorscheme, "dms")
-
-  -- Regenerate all integration caches so lazy-loaded plugins get correct DMS colors
-  for name, _ in pairs(base46.opts.integrations) do
-    regenerate_cache(name)
-  end
-
-  -- Fix popup borders/backgrounds immediately after theme loads
-  vim.defer_fn(fix_popup_colors, 100)
+  on_theme_applied()
 end
 
--- Load DMS theme after startup delay
-vim.defer_fn(load_dms_theme, 1000)
+-- Apply the configured theme once startup has settled
+vim.schedule(load_theme)
 
 vim.api.nvim_create_autocmd({ "FileType", "WinNew", "WinClosed", "WinEnter", "BufWinEnter", "BufWinLeave", "VimResized" }, {
   callback = function()
@@ -204,9 +263,9 @@ vim.api.nvim_create_autocmd({ "FileType", "WinNew", "WinClosed", "WinEnter", "Bu
   end,
 })
 
--- Fix DMS runtime overrides after ColorScheme change (manual :colorscheme dms).
+-- Re-apply runtime overrides on any colorscheme change (e.g. theme toggle)
 vim.api.nvim_create_autocmd("ColorScheme", {
-  pattern = "dms",
+  pattern = "*",
   callback = function()
     vim.defer_fn(function()
       fix_tabline_colors()
