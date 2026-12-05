@@ -185,6 +185,115 @@ local function on_theme_applied()
   refresh_backdrop()
 end
 
+--- Appearance the desktop asks applications to use, read from the XDG desktop
+--- portal.
+---
+--- `org.freedesktop.appearance color-scheme` is the desktop-independent answer:
+--- GNOME, KDE and anything else implementing org.freedesktop.portal.Settings
+--- report it, so nothing here has to know which shell is running. 0 means no
+--- preference, 1 dark, 2 light.
+---@return "light"|"dark"|nil
+local function portal_appearance()
+  if vim.fn.executable("gdbus") ~= 1 then
+    return nil
+  end
+  local out = vim.fn.system({
+    "gdbus",
+    "call",
+    "--session",
+    "--dest",
+    "org.freedesktop.portal.Desktop",
+    "--object-path",
+    "/org/freedesktop/portal/desktop",
+    "--method",
+    "org.freedesktop.portal.Settings.Read",
+    "org.freedesktop.appearance",
+    "color-scheme",
+  })
+  if vim.v.shell_error ~= 0 then
+    return nil
+  end
+  local value = tonumber(out:match("uint32 (%d+)"))
+  return ({ [1] = "dark", [2] = "light" })[value]
+end
+
+--- Pick the theme from `theme_toggle` whose base46 type matches `mode`.
+--- Matching by type rather than by position keeps chadrc free of any ordering
+--- requirement.
+---@param mode "light"|"dark"
+---@return string|nil
+local function theme_for_mode(mode)
+  local base46 = require("base46")
+  local toggles = base46.opts.theme_toggle
+  if type(toggles) ~= "table" then
+    return nil
+  end
+  for _, name in ipairs(toggles) do
+    local builtin = base46.get_builtin_theme(name)
+    if builtin and builtin.type == mode then
+      return name
+    end
+  end
+  return nil
+end
+
+--- Re-apply the palette after the desktop flipped appearance. A manual toggle
+--- is overridden by the next signal, which is intended: the desktop owns this.
+local function refresh_appearance()
+  local mode = portal_appearance()
+  local name = mode and theme_for_mode(mode)
+  if not name then
+    return
+  end
+  local base46 = require("base46")
+  if base46.current_theme == name then
+    return
+  end
+  if not apply_theme(name) then
+    return
+  end
+  base46.opts.theme = name
+  on_theme_applied()
+end
+
+local appearance_timer = vim.uv.new_timer()
+local function schedule_appearance_refresh()
+  appearance_timer:stop()
+  appearance_timer:start(200, 0, vim.schedule_wrap(refresh_appearance))
+end
+
+--- Follow appearance changes without polling: the portal emits SettingChanged on
+--- the same bus, and `gdbus monitor` prints every signal it sees.
+local function watch_portal_appearance()
+  if _G._portal_appearance_watch or vim.fn.executable("gdbus") ~= 1 then
+    return
+  end
+  local job = vim.fn.jobstart({
+    "gdbus",
+    "monitor",
+    "--session",
+    "--dest",
+    "org.freedesktop.portal.Desktop",
+    "--object-path",
+    "/org/freedesktop/portal/desktop",
+  }, {
+    on_stdout = function(_, data)
+      for _, line in ipairs(data or {}) do
+        if line:find("color%-scheme") then
+          schedule_appearance_refresh()
+          return
+        end
+      end
+    end,
+    on_exit = function()
+      _G._portal_appearance_watch = nil
+    end,
+  })
+  if job > 0 then
+    _G._portal_appearance_watch = job
+  end
+end
+
 local function load_theme()
   local base46 = require("base46")
 
@@ -195,7 +304,9 @@ local function load_theme()
     base46.setup(nvcfg.base46)
   end
 
-  local theme = base46.opts.theme or "onedark"
+  -- chadrc's `theme` is only the fallback for a desktop that reports nothing.
+  local mode = portal_appearance()
+  local theme = (mode and theme_for_mode(mode)) or base46.opts.theme or "onedark"
   if not apply_theme(theme) then
     vim.notify(
       "base46 theme '" .. theme .. "' not available, falling back to onedark",
@@ -220,7 +331,10 @@ local function load_theme()
       )
       return
     end
-    local next_theme = (base46.current_theme == toggles[1]) and toggles[2] or toggles[1]
+    local current = base46.get_builtin_theme(base46.current_theme or "")
+    local want = (current and current.type == "dark") and "light" or "dark"
+    local next_theme = theme_for_mode(want)
+      or ((base46.current_theme == toggles[1]) and toggles[2] or toggles[1])
     if not apply_theme(next_theme) then
       vim.notify("base46 theme '" .. next_theme .. "' not available", vim.log.levels.ERROR, { title = "theme" })
       return
@@ -229,8 +343,29 @@ local function load_theme()
     on_theme_applied()
   end
 
+  watch_portal_appearance()
   on_theme_applied()
 end
+
+-- Without the monitor (no gdbus, or the job died) re-check on focus instead of
+-- polling on a timer.
+vim.api.nvim_create_autocmd("FocusGained", {
+  callback = function()
+    if not _G._portal_appearance_watch then
+      schedule_appearance_refresh()
+    end
+  end,
+})
+
+vim.api.nvim_create_autocmd("VimLeavePre", {
+  callback = function()
+    if _G._portal_appearance_watch then
+      vim.fn.jobstop(_G._portal_appearance_watch)
+      _G._portal_appearance_watch = nil
+    end
+    appearance_timer:stop()
+  end,
+})
 
 -- Apply the configured theme once startup has settled
 vim.schedule(load_theme)
