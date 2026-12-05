@@ -2,8 +2,10 @@
 --
 -- History: this file used to bootstrap the DankMaterialShell (DMS) matugen theme,
 -- which required the `dms` binary on PATH and ~/.config/DankMaterialShell/settings.json.
--- The theme now comes from chadrc.lua (`M.base46.theme`), so Neovim works on any
--- desktop environment with no DMS installed.
+-- That dependency is gone: the palette now comes from the base46 themes named in
+-- chadrc.lua, and light or dark is chosen from the XDG desktop portal's
+-- org.freedesktop.appearance setting, which every desktop that implements the
+-- Settings portal reports.
 
 local function theme_debug()
   local base46 = require("base46")

@@ -1,7 +1,9 @@
 local M = {}
 M.base46 = {
-  -- Static theme pair. No external theming daemon (e.g. DankMaterialShell)
-  -- is required; these names refer to base46's bundled themes.
+  -- Bundled base46 themes. `theme` is only the fallback for a desktop that
+  -- reports no appearance preference; when it does (XDG portal, see
+  -- extraConfig.lua), the matching entry of `theme_toggle` wins by its base46
+  -- `type`, so the order here does not matter.
   theme = "catppuccin",
   theme_toggle = { "catppuccin", "catppuccin-latte" },
   transparency = true,
