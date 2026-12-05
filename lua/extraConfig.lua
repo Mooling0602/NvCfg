@@ -154,35 +154,13 @@ end
 
 -- Write base46 integration highlights to cache file so lazy-loaded
 -- plugins (tabufline, nvimtree, treesitter, etc.) pick up current theme colors.
-local function regenerate_cache(name)
-  local base46 = require("base46")
-  local ok, highlights = pcall(base46.get_integration, name)
-  if not ok then return end
-  if not highlights then return end
-  local cache = {}
-  for hlname, hlopts in pairs(highlights) do
-    local parts = {}
-    for k, v in pairs(hlopts) do
-      if type(v) == "string" then
-        table.insert(parts, string.format("%s=%q", k, v))
-      elseif type(v) == "boolean" then
-        table.insert(parts, string.format("%s=%s", k, tostring(v)))
-      else
-        table.insert(parts, string.format("%s=%s", k, tostring(v)))
-      end
-    end
-    table.insert(cache, string.format(
-      "vim.api.nvim_set_hl(0,%q,{%s})", hlname, table.concat(parts, ",")))
-  end
-  local f = io.open(vim.g.base46_cache .. name, "w")
-  if f then f:write(table.concat(cache, "\n")) f:close() end
-end
-
+-- base46 owns that serialisation (including `term` and `colors`, which the
+-- integrations here never covered), so delegate instead of keeping a second
+-- copy that has to track the highlight table format.
 local function regenerate_all_caches()
-  local base46 = require("base46")
-  for name, _ in pairs(base46.opts.integrations) do
-    regenerate_cache(name)
-  end
+  pcall(function()
+    require("base46").compile()
+  end)
 end
 
 --- Load a theme by name. base46's bundled themes go through `base46.load`,
