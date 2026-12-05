@@ -296,6 +296,24 @@ local function watch_portal_appearance()
   end
 end
 
+--- Palette the desktop published for this editor, if any.
+---
+--- The desktop layer renders `desktop-palette.lua` into Neovim's state
+--- directory; the only thing assumed here is its shape: a Lua table of hex
+--- strings, of which `surface` is the one used so far.
+---@return table|nil
+local function desktop_palette()
+  local path = vim.fn.stdpath("state") .. "/desktop-palette.lua"
+  if vim.fn.filereadable(path) ~= 1 then
+    return nil
+  end
+  local ok, palette = pcall(dofile, path)
+  if not ok or type(palette) ~= "table" or type(palette.surface) ~= "string" then
+    return nil
+  end
+  return palette
+end
+
 local function load_theme()
   local base46 = require("base46")
 
@@ -309,6 +327,20 @@ local function load_theme()
   -- chadrc's `theme` is only the fallback for a desktop that reports nothing.
   local mode = portal_appearance()
   local theme = (mode and theme_for_mode(mode)) or base46.opts.theme or "onedark"
+  -- Panels and every other "black" surface take the desktop's own panel
+  -- colour; the syntax colours stay those of the bundled theme. The copy keeps
+  -- the theme module pristine, so a reload after a palette change shifts from
+  -- the original values instead of stacking on the previous ones. base46.load
+  -- resolves named colours against theme_tables at load time, so this has to be
+  -- in place before apply_theme runs.
+  local palette = desktop_palette()
+  local builtin = base46.get_builtin_theme(theme)
+  if palette and builtin then
+    local design = vim.deepcopy(builtin)
+    base46.theme_set_bg(design, palette.surface)
+    base46.theme_tables[theme] = design
+  end
+
   if not apply_theme(theme) then
     vim.notify(
       "base46 theme '" .. theme .. "' not available, falling back to onedark",
@@ -349,6 +381,11 @@ local function load_theme()
   on_theme_applied()
 end
 
+-- The desktop layer re-renders the palette and signals running editors, so this
+-- side needs no polling and no file watch for palette changes.
+local palette_signal = vim.uv.new_signal()
+palette_signal:start("sigusr1", vim.schedule_wrap(load_theme))
+
 -- Without the monitor (no gdbus, or the job died) re-check on focus instead of
 -- polling on a timer.
 vim.api.nvim_create_autocmd("FocusGained", {
@@ -366,6 +403,7 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
       _G._portal_appearance_watch = nil
     end
     appearance_timer:stop()
+    palette_signal:stop()
   end,
 })
 
